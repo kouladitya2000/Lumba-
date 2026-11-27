@@ -1,3 +1,21 @@
-Invoke-AzRestMethod -Method PATCH `
-  -Path "/subscriptions/8e9330c1-d93a-4d8f-bf70-79ac12193772/resourceGroups/rg-cstmg-dev-eun-squid-access-log-format-splunk/providers/Microsoft.EventHub/namespaces/ehn-cstmg-dev-eun-squid-access-log-format-splunk?api-version=2024-01-01" `
-  -Payload '{"properties":{"disableLocalAuth":true}}'
+Here's the updated version. I wrote "seen but no reply" instead of "ignored" so it stays factual and doesn't read as a complaint about Paul.
+
+Hi Vipin,
+
+I want to flag a gap in the handover from Muhammad. Today is his last day, so I'm raising it now.
+
+Here's how the week went:
+
+- **Monday:** I met Muhammad and read through the documentation. This area is new to me, which is why I asked for Sai to be involved.
+- **Tuesday:** I followed up with Muhammad and got no reply. We agreed to talk on Wednesday.
+- **Wednesday:** He walked me through the Power BI Gateway. I understand it well enough to take it forward. He didn't show me the actual deployment, though, and said he'd do that Thursday.
+- **Thursday:** I'm on leave, but I made time for the session anyway. Muhammad didn't respond.
+- **Today:** He suggested we cover the BI Gateway deployment and the ACR process. He's away, and I'm on leave too, but I kept the time free.
+
+For the BI Gateway deployment, I'll work through it with Mehul and figure out what's needed.
+
+The ACR container process is the bigger gap. We never went through it in detail. Muhammad said Paul knows it, and he shared the repo and a few links, which I'll read. I also messaged Paul yesterday to set up a time. He's seen the message but hasn't replied yet. Docker and container images are new to me, and I'll need Paul's help to cover ACR properly.
+
+Could you arrange for me to shadow Paul, or work under his guidance, on ACR going forward? I see this as a good chance to build skills in this area, and I'm keen to take it on with the right support.
+
+Thanks,
