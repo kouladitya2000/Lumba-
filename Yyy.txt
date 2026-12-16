@@ -1,21 +1,71 @@
-Here's the updated version. I wrote "seen but no reply" instead of "ignored" so it stays factual and doesn't read as a complaint about Paul.
+<#
+.SYNOPSIS
+  Exports every repository + tag from one or more ACRs to CSV.
 
-Hi Vipin,
+.OUTPUT COLUMNS
+  Registry, Repository, Tag, TagLastModified, RepoLastUpdated, Digest, TagCreated
 
-I want to flag a gap in the handover from Muhammad. Today is his last day, so I'm raising it now.
+.USAGE
+  az login
+  az account set --subscription "<subscription-name-or-id>"
+  .\Export-AcrInventory.ps1 -Registries hsbcmulticstmgnonprod01acr02,hsbcmulticstmg01acr01
+  # prod ACR lives in the prod subscription - switch subscription and run again, or pass -Registries with it
 
-Here's how the week went:
+  Add -IncludeUntagged to also list untagged manifests (Tag will be blank).
+#>
+param(
+    [string[]]$Registries = @("hsbcmulticstmgnonprod01acr02", "hsbcmulticstmg01acr01"),
+    [string]$OutFile = ".\acr_inventory_$(Get-Date -Format yyyyMMdd_HHmm).csv",
+    [switch]$IncludeUntagged
+)
 
-- **Monday:** I met Muhammad and read through the documentation. This area is new to me, which is why I asked for Sai to be involved.
-- **Tuesday:** I followed up with Muhammad and got no reply. We agreed to talk on Wednesday.
-- **Wednesday:** He walked me through the Power BI Gateway. I understand it well enough to take it forward. He didn't show me the actual deployment, though, and said he'd do that Thursday.
-- **Thursday:** I'm on leave, but I made time for the session anyway. Muhammad didn't respond.
-- **Today:** He suggested we cover the BI Gateway deployment and the ACR process. He's away, and I'm on leave too, but I kept the time free.
+$rows = New-Object System.Collections.Generic.List[object]
 
-For the BI Gateway deployment, I'll work through it with Mehul and figure out what's needed.
+foreach ($acr in $Registries) {
+    Write-Host "=== Registry: $acr ===" -ForegroundColor Cyan
 
-The ACR container process is the bigger gap. We never went through it in detail. Muhammad said Paul knows it, and he shared the repo and a few links, which I'll read. I also messaged Paul yesterday to set up a time. He's seen the message but hasn't replied yet. Docker and container images are new to me, and I'll need Paul's help to cover ACR properly.
+    $repos = az acr repository list --name $acr -o json | ConvertFrom-Json
+    if (-not $repos) { Write-Warning "No repos returned for $acr (check access / network)"; continue }
 
-Could you arrange for me to shadow Paul, or work under his guidance, on ACR going forward? I see this as a good chance to build skills in this area, and I'm keen to take it on with the right support.
+    $i = 0
+    foreach ($repo in $repos) {
+        $i++
+        Write-Host "[$i/$($repos.Count)] $repo"
 
-Thanks,
+        # Repo-level "Last updated date"
+        $repoUpdated = az acr repository show --name $acr --repository $repo --query lastUpdateTime -o tsv
+
+        # All manifests (one per image digest), with their tags and last-modified time
+        $manifests = az acr manifest list-metadata --registry $acr --name $repo -o json | ConvertFrom-Json
+
+        foreach ($m in $manifests) {
+            if ($m.tags -and $m.tags.Count -gt 0) {
+                foreach ($t in $m.tags) {
+                    $rows.Add([pscustomobject]@{
+                        Registry        = $acr
+                        Repository      = $repo
+                        Tag             = $t
+                        TagLastModified = $m.lastUpdateTime
+                        RepoLastUpdated = $repoUpdated
+                        Digest          = $m.digest
+                        TagCreated      = $m.createdTime
+                    })
+                }
+            }
+            elseif ($IncludeUntagged) {
+                $rows.Add([pscustomobject]@{
+                    Registry        = $acr
+                    Repository      = $repo
+                    Tag             = ""
+                    TagLastModified = $m.lastUpdateTime
+                    RepoLastUpdated = $repoUpdated
+                    Digest          = $m.digest
+                    TagCreated      = $m.createdTime
+                })
+            }
+        }
+    }
+}
+
+$rows | Export-Csv -Path $OutFile -NoTypeInformation -Encoding UTF8
+Write-Host "Done. $($rows.Count) rows written to $OutFile" -ForegroundColor Green
