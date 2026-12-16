@@ -1,9 +1,136 @@
-$acr = "hsbcmulticstmgnonprod01acr02"
-try {
-    Invoke-WebRequest "https://$acr.azurecr.io/oauth2/exchange" -Method Post -UseBasicParsing `
-      -ContentType "application/x-www-form-urlencoded" -Body "grant_type=access_token&service=$acr.azurecr.io"
-} catch {
-    "Status: " + $_.Exception.Response.StatusCode
-    $_.Exception.Response.Headers | Format-List
-    (New-Object IO.StreamReader($_.Exception.Response.GetResponseStream())).ReadToEnd()
+<#
+.SYNOPSIS
+  ACR inventory (repo, tag, tag last modified, repo last updated) -> CSV.
+  Pure PowerShell + Az.Accounts. Calls the registry REST API directly.
+
+.USAGE
+  Connect-AzAccount -Tenant e0fd434d-ba64-497b-90d2-859c472e1a92
+  Set-AzContext -Subscription "hsbc-multi-cstmg-nonprod-01"
+  .\Export-AcrInventory-REST.ps1 -Registries hsbcmulticstmgnonprod01acr02
+
+  If catalog listing is denied but you can read repos, pass names from a text file:
+  .\Export-AcrInventory-REST.ps1 -Registries hsbcmulticstmgnonprod01acr02 -RepoListFile .\repos.txt
+#>
+param(
+    [string[]]$Registries = @("hsbcmulticstmgnonprod01acr02"),
+    [string]$OutFile = ".\acr_inventory_$(Get-Date -Format yyyyMMdd_HHmm).csv",
+    [string]$RepoListFile,
+    [switch]$NoProxy
+)
+
+$ErrorActionPreference = "Stop"
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+if ($NoProxy) { [System.Net.WebRequest]::DefaultWebProxy = $null }
+
+$ctx = Get-AzContext
+if (-not $ctx) { throw "Not logged in. Run Connect-AzAccount first." }
+Write-Host "Logged in as: $($ctx.Account.Id)  Tenant: $($ctx.Tenant.Id)" -ForegroundColor DarkGray
+
+function Get-PlainToken([string]$resource) {
+    $t = (Get-AzAccessToken -ResourceUrl $resource).Token
+    if ($t -is [System.Security.SecureString]) {
+        $t = [System.Net.NetworkCredential]::new("", $t).Password
+    }
+    return $t
 }
+
+function Read-ErrBody($err) {
+    try { return (New-Object IO.StreamReader($err.Exception.Response.GetResponseStream())).ReadToEnd() }
+    catch { return "" }
+}
+
+# Exchange an Entra token for an ACR refresh token
+function Get-RefreshToken([string]$acr, [string]$aadToken) {
+    (Invoke-RestMethod -Method Post -Uri "https://$acr.azurecr.io/oauth2/exchange" `
+        -ContentType "application/x-www-form-urlencoded" `
+        -Body @{ grant_type = "access_token"; service = "$acr.azurecr.io"; tenant = $ctx.Tenant.Id; access_token = $aadToken }).refresh_token
+}
+
+function Get-AccessToken([string]$acr, [string]$refresh, [string]$scope) {
+    (Invoke-RestMethod -Method Post -Uri "https://$acr.azurecr.io/oauth2/token" `
+        -ContentType "application/x-www-form-urlencoded" `
+        -Body @{ grant_type = "refresh_token"; service = "$acr.azurecr.io"; scope = $scope; refresh_token = $refresh }).access_token
+}
+
+# GET with paging via Link header; returns all response objects
+function Get-Paged([string]$acr, [string]$path, [string]$bearer) {
+    $out = @()
+    $next = $path
+    while ($next) {
+        $r = Invoke-WebRequest -Uri "https://$acr.azurecr.io$next" -UseBasicParsing `
+             -Headers @{ Authorization = "Bearer $bearer" }
+        $out += ($r.Content | ConvertFrom-Json)
+        $next = $null
+        $link = $r.Headers["Link"]
+        if ($link -is [array]) { $link = $link[0] }
+        if ($link -match '<([^>]+)>;\s*rel="next"') { $next = $Matches[1] }
+    }
+    return $out
+}
+
+# Audiences to try for the Entra token (first one that the registry accepts wins)
+$audiences = @("https://management.azure.com/", "https://containerregistry.azure.net")
+
+$rows = New-Object System.Collections.Generic.List[object]
+
+foreach ($acr in $Registries) {
+    Write-Host "=== Registry: $acr ===" -ForegroundColor Cyan
+
+    # ---- find a working Entra audience ----
+    $refresh = $null
+    foreach ($aud in $audiences) {
+        try {
+            $refresh = Get-RefreshToken $acr (Get-PlainToken $aud)
+            Write-Host "Token exchange OK using audience $aud" -ForegroundColor Green
+            break
+        } catch {
+            $code = try { [int]$_.Exception.Response.StatusCode } catch { "n/a" }
+            Write-Warning "Exchange failed with audience $aud -> HTTP $code $(Read-ErrBody $_)"
+        }
+    }
+    if (-not $refresh) {
+        throw "Registry rejected the token exchange for every audience. Identity: $($ctx.Account.Id). See warnings above."
+    }
+
+    # ---- repo list ----
+    if ($RepoListFile) {
+        $repos = Get-Content $RepoListFile | Where-Object { $_.Trim() } | ForEach-Object { $_.Trim() }
+    } else {
+        $cat = Get-AccessToken $acr $refresh "registry:catalog:*"
+        $repos = (Get-Paged $acr "/v2/_catalog?n=100" $cat) | ForEach-Object { $_.repositories }
+    }
+    Write-Host "Repositories: $($repos.Count)"
+
+    $i = 0
+    foreach ($repo in $repos) {
+        $i++
+        Write-Host "[$i/$($repos.Count)] $repo"
+        try {
+            $tok = Get-AccessToken $acr $refresh "repository:${repo}:metadata_read"
+
+            $attr = Invoke-RestMethod -Uri "https://$acr.azurecr.io/acr/v1/$repo" `
+                    -Headers @{ Authorization = "Bearer $tok" }
+            $repoUpdated = $attr.lastUpdateTime
+
+            $pages = Get-Paged $acr "/acr/v1/$repo/_tags?n=100" $tok
+            foreach ($pg in $pages) {
+                foreach ($t in $pg.tags) {
+                    $rows.Add([pscustomobject]@{
+                        Registry        = $acr
+                        Repository      = $repo
+                        Tag             = $t.name
+                        TagLastModified = $t.lastUpdateTime
+                        RepoLastUpdated = $repoUpdated
+                        Digest          = $t.digest
+                        TagCreated      = $t.createdTime
+                    })
+                }
+            }
+        } catch {
+            Write-Warning "Failed on $repo : $($_.Exception.Message) $(Read-ErrBody $_)"
+        }
+    }
+}
+
+$rows | Export-Csv -Path $OutFile -NoTypeInformation -Encoding UTF8
+Write-Host "Done. $($rows.Count) rows written to $OutFile" -ForegroundColor Green
