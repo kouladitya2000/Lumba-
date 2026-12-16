@@ -15,12 +15,11 @@ param(
     [string[]]$Registries = @("hsbcmulticstmgnonprod01acr02"),
     [string]$OutFile = ".\acr_inventory_$(Get-Date -Format yyyyMMdd_HHmm).csv",
     [string]$RepoListFile,
-    [switch]$NoProxy
+    [switch]$UseProxy   # by default registry calls bypass the proxy; add this to keep the system proxy
 )
 
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-if ($NoProxy) { [System.Net.WebRequest]::DefaultWebProxy = $null }
 
 $ctx = Get-AzContext
 if (-not $ctx) { throw "Not logged in. Run Connect-AzAccount first." }
@@ -71,6 +70,18 @@ function Get-Paged([string]$acr, [string]$path, [string]$bearer) {
 # Audiences to try for the Entra token (first one that the registry accepts wins)
 $audiences = @("https://management.azure.com/", "https://containerregistry.azure.net")
 
+# Get Entra tokens FIRST (Azure login may need the corporate proxy),
+# then switch to a direct connection for all registry calls (private endpoint).
+$aadTok = @{}
+foreach ($aud in $audiences) {
+    try { $aadTok[$aud] = Get-PlainToken $aud }
+    catch { Write-Warning "Could not get token for $aud : $($_.Exception.Message)" }
+}
+if (-not $UseProxy) {
+    [System.Net.WebRequest]::DefaultWebProxy = $null
+    Write-Host "Proxy bypassed: registry calls go direct." -ForegroundColor DarkGray
+}
+
 $rows = New-Object System.Collections.Generic.List[object]
 
 foreach ($acr in $Registries) {
@@ -80,7 +91,8 @@ foreach ($acr in $Registries) {
     $refresh = $null
     foreach ($aud in $audiences) {
         try {
-            $refresh = Get-RefreshToken $acr (Get-PlainToken $aud)
+            if (-not $aadTok[$aud]) { continue }
+            $refresh = Get-RefreshToken $acr $aadTok[$aud]
             Write-Host "Token exchange OK using audience $aud" -ForegroundColor Green
             break
         } catch {
