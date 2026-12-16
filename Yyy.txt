@@ -1,68 +1,15 @@
-<#
-.SYNOPSIS
-  Exports every repository + tag from ACRs to CSV using Az PowerShell only (no az CLI).
+$acr = "hsbcmulticstmgnonprod01acr02"
 
-.PREREQS
-  Install-Module Az.Accounts, Az.ContainerRegistry -Scope CurrentUser
-  Connect-AzAccount -Tenant e0fd434d-ba64-497b-90d2-859c472e1a92
-  Set-AzContext -Subscription "hsbc-multi-cstmg-nonprod-01"
+"--- DNS (private 10.x IP = private endpoint, public IP = public endpoint) ---"
+Resolve-DnsName "$acr.azurecr.io" | Select Name, Type, IPAddress
 
-.USAGE
-  .\Export-AcrInventory-PS.ps1 -Registries hsbcmulticstmgnonprod01acr02,hsbcmulticstmg01acr01
-  (prod ACR: Set-AzContext to the prod subscription, run again with -OutFile prod.csv)
-
-.OUTPUT COLUMNS
-  Registry, Repository, Tag, TagLastModified, RepoLastUpdated, Digest, TagCreated
-#>
-param(
-    [string[]]$Registries = @("hsbcmulticstmgnonprod01acr02", "hsbcmulticstmg01acr01"),
-    [string]$OutFile = ".\acr_inventory_$(Get-Date -Format yyyyMMdd_HHmm).csv"
-)
-
-$ErrorActionPreference = "Stop"
-
-if (-not (Get-AzContext)) { throw "Not logged in. Run Connect-AzAccount first." }
-
-$rows = New-Object System.Collections.Generic.List[object]
-
-foreach ($acr in $Registries) {
-    Write-Host "=== Registry: $acr ===" -ForegroundColor Cyan
-
-    # Returns repository names (full path, e.g. hsbc.acst.ado.aks/.../blue-docker-image-ubuntu-2404)
-    $repos = Get-AzContainerRegistryRepository -RegistryName $acr
-    if (-not $repos) { throw "No repos returned for $acr (check access / private network)" }
-
-    $i = 0
-    foreach ($repo in $repos) {
-        $i++
-        Write-Host "[$i/$($repos.Count)] $repo"
-
-        try {
-            # Repo-level "Last updated date"
-            $attr = Get-AzContainerRegistryRepository -RegistryName $acr -Name $repo
-            $repoUpdated = $attr.LastUpdateTime
-
-            # Tag-level details (name, digest, last modified)
-            $res  = Get-AzContainerRegistryTag -RegistryName $acr -RepositoryName $repo
-            $tags = if ($res.Tag) { $res.Tag } else { $res }
-
-            foreach ($t in $tags) {
-                $rows.Add([pscustomobject]@{
-                    Registry        = $acr
-                    Repository      = $repo
-                    Tag             = $t.Name
-                    TagLastModified = $t.LastUpdateTime
-                    RepoLastUpdated = $repoUpdated
-                    Digest          = $t.Digest
-                    TagCreated      = $t.CreatedTime
-                })
-            }
-        }
-        catch {
-            Write-Warning "Failed on $acr / $repo : $($_.Exception.Message)"
-        }
-    }
+"--- Raw response from the registry ---"
+try { Invoke-WebRequest "https://$acr.azurecr.io/v2/" -UseBasicParsing }
+catch {
+    $_.Exception.Response.StatusCode
+    (New-Object IO.StreamReader($_.Exception.Response.GetResponseStream())).ReadToEnd()
 }
 
-$rows | Export-Csv -Path $OutFile -NoTypeInformation -Encoding UTF8
-Write-Host "Done. $($rows.Count) rows written to $OutFile" -ForegroundColor Green
+"--- Registry network settings ---"
+Get-AzContainerRegistry | Where-Object Name -eq $acr |
+  Format-List Name, PublicNetworkAccess, NetworkRuleSetDefaultAction, RoleAssignmentMode
