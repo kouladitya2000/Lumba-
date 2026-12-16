@@ -1,15 +1,24 @@
 $acr = "hsbcmulticstmgnonprod01acr02"
+$ctx = Get-AzContext
+$tok = (Get-AzAccessToken -ResourceUrl "https://management.azure.com/").Token
+if ($tok -is [System.Security.SecureString]) { $tok = [System.Net.NetworkCredential]::new("", $tok).Password }
 
-"--- DNS (private 10.x IP = private endpoint, public IP = public endpoint) ---"
-Resolve-DnsName "$acr.azurecr.io" | Select Name, Type, IPAddress
+try {
+    Write-Host "Step 1: exchange token" -ForegroundColor Cyan
+    $refresh = (Invoke-RestMethod -Method Post -Uri "https://$acr.azurecr.io/oauth2/exchange" `
+        -ContentType "application/x-www-form-urlencoded" `
+        -Body @{ grant_type="access_token"; service="$acr.azurecr.io"; tenant=$ctx.Tenant.Id; access_token=$tok }).refresh_token
 
-"--- Raw response from the registry ---"
-try { Invoke-WebRequest "https://$acr.azurecr.io/v2/" -UseBasicParsing }
+    Write-Host "Step 2: get catalog token" -ForegroundColor Cyan
+    $acc = (Invoke-RestMethod -Method Post -Uri "https://$acr.azurecr.io/oauth2/token" `
+        -ContentType "application/x-www-form-urlencoded" `
+        -Body @{ grant_type="refresh_token"; service="$acr.azurecr.io"; scope="registry:catalog:*"; refresh_token=$refresh }).access_token
+
+    Write-Host "Step 3: list catalog" -ForegroundColor Cyan
+    Invoke-RestMethod -Uri "https://$acr.azurecr.io/v2/_catalog?n=5" -Headers @{ Authorization = "Bearer $acc" }
+}
 catch {
+    "FAILED: " + $_.Exception.Message
     $_.Exception.Response.StatusCode
     (New-Object IO.StreamReader($_.Exception.Response.GetResponseStream())).ReadToEnd()
 }
-
-"--- Registry network settings ---"
-Get-AzContainerRegistry | Where-Object Name -eq $acr |
-  Format-List Name, PublicNetworkAccess, NetworkRuleSetDefaultAction, RoleAssignmentMode
