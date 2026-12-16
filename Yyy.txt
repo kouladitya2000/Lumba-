@@ -1,1 +1,5 @@
-Proceed. hsbcmulticstmg01acr01 IS attached to the non-prod AKS cluster, so keep it in the non-prod workbook with the other non-prod ACR. The prod ACR is hsbcmulticstmgprod01acr01 and goes in the prod workbook. For hsbcmulticstmg01acr01, the cluster export shows no StatefulSet pulling from it, so set Status = "Not referenced by StatefulSets (may be used by other workloads, ACI, or pipelines)". Do not include it in Cleanup_Candidates; show it on a separate sheet "Registry_Not_Referenced" and add a note on Summary that it needs a wider usage check before any deletion. List the 8 "latest" tags separately.
+ContainerRegistryRepositoryEvents
+| where TimeGenerated > ago(90d)
+| where LoginServer startswith "hsbcmulticstmg01acr01" and OperationName == "Pull"
+| summarize LastPull = max(TimeGenerated), Pulls = count() by Repository, Tag
+| order by LastPull desc
